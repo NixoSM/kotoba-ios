@@ -4,6 +4,7 @@ import KotobaCore
 
 private struct ResultsInSheetKey: EnvironmentKey { static let defaultValue = false }
 private struct ResultsReuseKey: EnvironmentKey { static let defaultValue: String? = nil }
+private struct ResultsPullDownKey: EnvironmentKey { static let defaultValue: (@MainActor () -> Void)? = nil }
 
 extension EnvironmentValues {
     /// Results shown in a sheet that peeks from the bottom: dragging the page
@@ -19,6 +20,12 @@ extension EnvironmentValues {
     var resultsReuseKey: String? {
         get { self[ResultsReuseKey.self] }
         set { self[ResultsReuseKey.self] = newValue }
+    }
+    /// Called when the page is pulled down past its top: the sheet closes
+    /// with one swipe, whatever height it is at.
+    var resultsPullDown: (@MainActor () -> Void)? {
+        get { self[ResultsPullDownKey.self] }
+        set { self[ResultsPullDownKey.self] = newValue }
     }
 }
 
@@ -50,6 +57,7 @@ struct ResultsWebView: UIViewRepresentable {
             if let key, Self.kept[key] == nil { Self.kept[key] = view }
         }
         view.tracksSheet = context.environment.resultsInSheet
+        view.onPullDown = context.environment.resultsPullDown
         view.navigationDelegate = context.coordinator
         return view
     }
@@ -58,6 +66,7 @@ struct ResultsWebView: UIViewRepresentable {
         let c = context.coordinator
         c.onAction = onAction
         view.tracksSheet = context.environment.resultsInSheet
+        view.onPullDown = context.environment.resultsPullDown
         guard view.lastHTML != html else { return }
         view.lastHTML = html
         // Same page, new results: swap them in place. Reloading the page would
@@ -92,6 +101,44 @@ struct ResultsWebView: UIViewRepresentable {
         var loadedShell: String?
         var loadingShell: String?
         var tracksSheet = false { didSet { if tracksSheet != oldValue { offerScrollToSheet() } } }
+
+        /// Set: pulling the page down past its top calls it (closes the sheet).
+        var onPullDown: (@MainActor () -> Void)? {
+            didSet {
+                guard onPullDown != nil, !pullHooked else { return }
+                pullHooked = true
+                // Added next to WebKit's own handling, not instead of it.
+                scrollView.panGestureRecognizer.addTarget(self, action: #selector(pulled(_:)))
+            }
+        }
+        private var pullHooked = false
+        private var pullFired = false
+
+        /// How far the page is pulled down past its top (0 when it isn't).
+        private var overscroll: CGFloat {
+            max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+        }
+
+        @objc private func pulled(_ pan: UIPanGestureRecognizer) {
+            switch pan.state {
+            case .began:
+                pullFired = false
+            case .changed:
+                // A real pull: the page is at its top and the finger keeps going.
+                if overscroll > 56 { firePull() }
+            case .ended:
+                // Or a flick down that reaches the top.
+                if overscroll > 8, pan.velocity(in: scrollView).y > 500 { firePull() }
+            default:
+                break
+            }
+        }
+
+        private func firePull() {
+            guard !pullFired, let onPullDown else { return }
+            pullFired = true
+            onPullDown()
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
