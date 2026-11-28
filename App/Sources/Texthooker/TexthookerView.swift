@@ -21,6 +21,8 @@ struct TexthookerView: View {
     @State private var editing: HookLine?
     @State private var showingSetup = false
     @State private var confirmingClear = false
+    /// Counts taps, so a slow answer for an earlier tap can't replace a later one.
+    @State private var tapCount = 0
 
     private static let sheetFraction: CGFloat = 0.45
 
@@ -57,6 +59,7 @@ struct TexthookerView: View {
             .confirmationDialog(tr("Cancellare tutte le righe ricevute?"), isPresented: $confirmingClear, titleVisibility: .visible) {
                 Button(tr("Cancella tutte le righe"), role: .destructive) {
                     pick = nil
+                    showingResults = false
                     hooker.clear()
                 }
             }
@@ -78,8 +81,15 @@ struct TexthookerView: View {
             HookResultsSheet(outcome: outcome, query: pick?.pick.query ?? "", onOpenInSearch: { text in
                 showingResults = false
                 onSearch(text)
-            })
+            }, onClose: { showingResults = false })
+            // The page follows a drag down from its top, and the sheet keeps it
+            // for the next word instead of building it (and its fonts) again.
+            .environment(\.resultsInSheet, true)
+            .environment(\.resultsReuseKey, "hook")
             .presentationDetents([.fraction(Self.sheetFraction), .large])
+            // At the small height a drag on the page moves the sheet: down
+            // closes it, up opens it full. Full height, the page scrolls.
+            .presentationContentInteraction(.resizes)
             .presentationBackgroundInteraction(.enabled(upThrough: .fraction(Self.sheetFraction)))
             .presentationDragIndicator(.visible)
         }
@@ -102,6 +112,9 @@ struct TexthookerView: View {
                                     pick: pick?.lineID == line.id ? pick?.pick : nil) { index in
                             tap(line, at: index)
                         }
+                        // Only rows whose text, highlight or place changed redraw:
+                        // a tap or a new line no longer rebuilds every line on screen.
+                        .equatable()
                         .contextMenu { menu(for: line) }
                         .id(line.id)
                     }
@@ -170,6 +183,8 @@ struct TexthookerView: View {
     private func tap(_ line: HookLine, at index: Int) {
         let chars = Array(line.text)
         let current = pick
+        tapCount += 1
+        let thisTap = tapCount
         Task {
             let picked = await Task.detached(priority: .userInitiated) { () -> WordAim.Pick? in
                 if let current, current.lineID == line.id, current.pick.text == chars,
@@ -180,7 +195,7 @@ struct TexthookerView: View {
                                     matchLength: WordFinder.shared.matchLength)
                     ?? WordFinder.shared.pick(in: chars, start: index)
             }.value
-            guard let picked else { return }
+            guard let picked, thisTap == tapCount else { return }
             pick = LinePick(lineID: line.id, pick: picked)
         }
     }
@@ -199,15 +214,22 @@ struct TexthookerView: View {
 
 // MARK: - One line
 
-private struct HookLineRow: View {
+private struct HookLineRow: View, Equatable {
     let line: HookLine
     let isLatest: Bool
     let font: Font
     let pick: WordAim.Pick?
     let onTap: (Int) -> Void
 
+    /// The tap handler is left out: it only names the line, which `line` covers.
+    static func == (a: Self, b: Self) -> Bool {
+        a.line == b.line && a.isLatest == b.isLatest && a.font == b.font && a.pick == b.pick
+    }
+
     private static let time: DateFormatter = {
         let f = DateFormatter()
+        // Fixed 24-hour clock even when the phone is set to 12-hour time.
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
         return f
     }()
@@ -265,15 +287,29 @@ struct CharFlow: Layout {
 
     var characters: [Character]? = nil
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+    /// Each character is measured once, not once for the size and again for
+    /// the placing (text measuring is the slow part of a long list).
+    struct Cache {
+        var sizes: [CGSize]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = makeCache(subviews: subviews)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, sizes: cache.sizes)
         let height = rows.last.map { $0.y + $0.height } ?? 0
         let width = proposal.width ?? rows.map(\.width).max() ?? 0
         return CGSize(width: width, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for row in arrange(width: bounds.width, subviews: subviews) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        for row in arrange(width: bounds.width, sizes: cache.sizes) {
             var x = bounds.minX
             for (index, size) in row.items {
                 subviews[index].place(at: CGPoint(x: x, y: bounds.minY + row.y), proposal: ProposedViewSize(size))
@@ -289,10 +325,9 @@ struct CharFlow: Layout {
         var items: [(Int, CGSize)] = []
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+    private func arrange(width: CGFloat, sizes: [CGSize]) -> [Row] {
         var rows: [Row] = [Row(y: 0)]
-        for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
+        for (index, size) in sizes.enumerated() {
             let opensRow = rows[rows.count - 1].width + size.width > width && !rows[rows.count - 1].items.isEmpty
             if opensRow && !isNoLineStart(index) {
                 let last = rows[rows.count - 1]
@@ -317,6 +352,7 @@ private struct HookResultsSheet: View {
     let outcome: AppModel.SearchOutcome
     let query: String
     let onOpenInSearch: (String) -> Void
+    let onClose: () -> Void
     @State private var path: [Lookup] = []
 
     var body: some View {
@@ -338,7 +374,21 @@ private struct HookResultsSheet: View {
             }
             .navigationTitle(outcome.direct.first?.matchedText ?? query)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.title3)
+                            .foregroundStyle(Palette.muted)
+                    }
+                    .accessibilityLabel(tr("Chiudi i risultati"))
+                }
+            }
         }
+        // A new word tapped in the line: its results, not a page opened
+        // from the previous word's.
+        .onChange(of: query) { path = [] }
     }
 }
 
@@ -402,16 +452,16 @@ struct HookStatusPill: View {
     let enabled: Bool
     let inbox: HookInbox.State
     let action: () -> Void
-    @State private var pulse = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(state == .connected && pulse ? 1.35 : 1)
-                    .opacity(state == .connected && pulse ? 0.6 : 1)
+                // A symbol effect pulses in the system's animation layer; the
+                // old forever-repeating SwiftUI animation redrew the bar every frame.
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 8))
+                    .foregroundStyle(color)
+                    .symbolEffect(.pulse, options: .repeating, isActive: state == .connected)
                 Text(label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Palette.ink)
@@ -423,9 +473,6 @@ struct HookStatusPill: View {
             .overlay(Capsule().stroke(Palette.rule.opacity(0.6), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
-        }
     }
 
     private var label: String {

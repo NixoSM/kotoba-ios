@@ -75,8 +75,18 @@ final class HookerModel {
         didSet {
             guard settings != oldValue else { return }
             settings.save()
-            if settings.address != oldValue.address || settings.enabled != oldValue.enabled || settings.inbox != oldValue.inbox {
+            if settings.enabled != oldValue.enabled || settings.inbox != oldValue.inbox {
+                addressTask?.cancel()
                 applyConnections()
+            } else if settings.address != oldValue.address {
+                // Typed one key at a time: "192.1", "192.16"… Wait until the
+                // typing stops instead of trying to reach each half-address.
+                addressTask?.cancel()
+                addressTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled else { return }
+                    self?.applyConnections()
+                }
             }
             updateIdleTimer()
         }
@@ -89,6 +99,7 @@ final class HookerModel {
     private let inbox = HookInbox()
     @ObservationIgnored private var active = true
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var addressTask: Task<Void, Never>?
     private static let maxLines = 1000
 
     init() {

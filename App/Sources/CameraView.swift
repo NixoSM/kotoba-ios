@@ -188,8 +188,13 @@ private struct PhotoView: View {
             }, onOpenInSearch: { text in
                 showingResults = false
                 onSearch(text)
-            })
+            }, onClose: { showingResults = false })
+            // Same as the Dal PC sheet: dragging the page moves the sheet, and
+            // the page is kept for the next word.
+            .environment(\.resultsInSheet, true)
+            .environment(\.resultsReuseKey, "camera")
             .presentationDetents([.fraction(0.4), .large])
+            .presentationContentInteraction(.resizes)
             .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.4)))
             .presentationDragIndicator(.visible)
         }
@@ -247,6 +252,7 @@ private struct CameraResultsSheet: View {
     let pick: WordAim.Pick?
     let onSelect: (Int) -> Void
     let onOpenInSearch: (String) -> Void
+    let onClose: () -> Void
     @State private var path: [Lookup] = []
 
     var body: some View {
@@ -272,7 +278,20 @@ private struct CameraResultsSheet: View {
             }
             .navigationTitle(outcome.direct.first?.matchedText ?? query)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.title3)
+                            .foregroundStyle(Palette.muted)
+                    }
+                    .accessibilityLabel(tr("Chiudi i risultati"))
+                }
+            }
         }
+        // Another word picked: its results, not a page opened from the last one's.
+        .onChange(of: query) { path = [] }
     }
 }
 
