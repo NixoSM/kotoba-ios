@@ -86,6 +86,9 @@ struct TexthookerView: View {
             // for the next word instead of building it (and its fonts) again.
             .environment(\.resultsInSheet, true)
             .environment(\.resultsReuseKey, "hook")
+            // A swipe down on the definitions, once they are at their top,
+            // closes them from either height (not only from the small one).
+            .environment(\.resultsPullDown, { showingResults = false })
             .presentationDetents([.fraction(Self.sheetFraction), .large])
             // At the small height a drag on the page moves the sheet: down
             // closes it, up opens it full. Full height, the page scrolls.

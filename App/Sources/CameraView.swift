@@ -193,6 +193,9 @@ private struct PhotoView: View {
             // the page is kept for the next word.
             .environment(\.resultsInSheet, true)
             .environment(\.resultsReuseKey, "camera")
+            // A swipe down on the definitions, once they are at their top,
+            // closes them from either height (not only from the small one).
+            .environment(\.resultsPullDown, { showingResults = false })
             .presentationDetents([.fraction(0.4), .large])
             .presentationContentInteraction(.resizes)
             .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.4)))
