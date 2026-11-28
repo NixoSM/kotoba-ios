@@ -129,6 +129,7 @@ enum L10n {
         "Chiuso nei risultati": ("Collapsed in results", "検索結果で折りたたみ"),
         "Apri": ("Expand", "展開"),
         "Chiudi": ("Collapse", "折りたたむ"),
+        "Chiudi i risultati": ("Close results", "結果を閉じる"),
         "Elimina": ("Delete", "削除"),
         "Ordine dei risultati": ("Result order", "表示順"),
         "Importa": ("Import", "読み込む"),
